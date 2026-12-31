@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Texas Hold’em</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#073b25;color:#fff;font:16px system-ui,sans-serif}
+main{max-width:650px;margin:auto;padding:12px}
+h1{text-align:center;font-size:1.5rem}
+.panel{background:#105331;border-radius:14px;padding:14px;margin:10px 0}
+input,select,button{font:inherit;border:0;border-radius:9px;padding:12px}
+input,select{width:100%;margin:6px 0}
+button{background:#f4c542;color:#222;font-weight:700;cursor:pointer}
+button.secondary{background:#287b50;color:white}
+button.danger{background:#b93838;color:white}
+button:disabled{opacity:.45}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between}
+#seats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.seat{background:#082e1d;border:2px solid transparent;border-radius:10px;padding:10px;min-height:95px}
+.seat.turn{border-color:#f4c542}
+.cards{display:flex;justify-content:center;gap:7px;flex-wrap:wrap;min-height:70px;margin:8px 0}
+.card{width:44px;height:62px;background:white;color:#222;border-radius:6px;display:grid;place-items:center;font-weight:800}
+.red{color:#c22}
+.back{background:linear-gradient(135deg,#162d73,#5386e8)}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#message{text-align:center;color:#ffe28a;min-height:24px;margin:6px}
+.small{font-size:.88rem;color:#d1eadb}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <section id="lobby">
+    <h1>Texas Hold’em</h1>
+    <div class="panel">
+      <label>Takma ad</label>
+      <input id="name" maxlength="15" placeholder="Adın">
+      <label>Başlangıç chipi (oda kuran belirler)</label>
+      <input id="chips" type="number" min="100" value="1000">
+      <label>Bot sayısı (1–5)</label>
+      <select id="botCount">
+        <option value="1">1 bot</option><option value="2">2 bot</option>
+        <option value="3" selected>3 bot</option><option value="4">4 bot</option>
+        <option value="5">5 bot</option>
+      </select>
+      <button id="create">Oda kur</button>
+    </div>
+    <div class="panel">
+      <label>Oda kodu</label>
+      <input id="code" maxlength="6" placeholder="6 karakterlik kod">
+      <button id="join" class="secondary">Odaya katıl</button>
+    </div>
+    <p class="small">Oda kuran oyuncu ev sahibidir ve oyunu başlatır. En fazla 6 koltuk vardır.</p>
+  </section>
+
+  <section id="table" class="hidden">
+    <div class="panel">
+      <div class="row"><b>Oda: <span id="room"></span></b><span id="myStack"></span></div>
+      <div id="status" class="small"></div>
+    </div>
+    <div id="seats"></div>
+    <div class="panel">
+      <div id="pot" style="text-align:center;font-weight:bold"></div>
+      <div id="board" class="cards"></div>
+      <div id="message"></div>
+    </div>
+    <div class="panel actions">
+      <button id="fold" class="danger">Fold</button>
+      <button id="checkCall" class="secondary">Check</button>
+      <input id="raiseAmount" type="number" min="1" placeholder="Raise toplamı">
+      <button id="raise">Raise</button>
+      <button id="allin" style="grid-column:1/3">All-in</button>
+    </div>
+    <div class="panel">
+      <button id="start">Oyunu başlat</button>
+      <button id="copy" class="secondary">Oda kodunu kopyala</button>
+      <p class="small">Bu prototip arkadaşlarla eğlence amaçlıdır. Ev sahibi oyun durumunu yönetir; adil oyun veya gerçek para için tasarlanmamıştır.</p>
+    </div>
+  </section>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const SUITS=['♠','♥','♦','♣'], RANKS=['2','3','4','5','6','7','8','9','10','J','Q','K','A'];
+let peer=null, host=false, roomCode='', myId='', game=null;
+let hostConn=null;
+const connections=new Map();
+
+function deck(){
+  const d=[];
+  for(const s of SUITS) for(let r=0;r<13;r++) d.push({r,s});
+  for(let i=d.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[d[i],d[j]]=[d[j],d[i]]}
+  return d;
+}
+function escapeHtml(x){return String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function card(c){
+  if(!c)return '<div class="card back"></div>';
+  return `<div class="card ${c.s==='♥'||c.s==='♦'?'red':''}">${RANKS[c.r]}${c.s}</div>`;
+}
+function newGame(chips,bots){
+  return {startChips:chips,sb:Math.max(1,Math.floor(chips/100)),bb:Math.max(2,Math.floor(chips/50)),
+    players:[],phase:'lobby',board:[],deck:[],pot:0,currentBet:0,minRaise:Math.max(2,Math.floor(chips/50)),
+    dealer:-1,turn:-1,bots,lastResult:'',message:'Oyuncular bekleniyor'};
+}
+function addPlayer(id,name,isBot=false){
+  if(game.players.length>=6)return false;
+  game.players.push({id,name,isBot,chips:game.startChips,hand:[],bet:0,put:0,folded:false,allin:false,acted:false});
+  return true;
+}
+function nextWithChips(i){
+  for(let k=1;k<=game.players.length;k++){const j=(i+k)%game.players.length;if(game.players[j].chips>0)return j}
+  return -1;
+}
+function nextCanAct(i){
+  for(let k=1;k<=game.players.length;k++){const j=(i+k)%game.players.length,p=game.players[j];if(!p.folded&&!p.allin&&p.chips>0)return j}
+  return -1;
+}
+function livePlayers(){return game.players.filter(p=>!p.folded)}
+function post(p,n){
+  n=Math.max(0,Math.min(n,p.chips));
+  p.chips-=n;p.bet+=n;p.put+=n;game.pot+=n;
+  if(p.chips===0)p.allin=true;
+}
+function beginHand(){
+  if(!host)return;
+  const eligible=game.players.filter(p=>p.chips>0);
+  if(eligible.length<2){game.message='En az iki oyuncunun chipi olmalı';publish();return}
+  game.players.forEach(p=>{p.hand=[];p.bet=0;p.put=0;p.folded=p.chips<=0;p.allin=false;p.acted=false});
+  game.deck=deck();game.board=[];game.pot=0;game.currentBet=0;
+  game.dealer=nextWithChips(game.dealer);
+  for(let r=0;r<2;r++) game.players.forEach(p=>{if(!p.folded)p.hand.push(game.deck.pop())});
+  const sb=nextWithChips(game.dealer), bb=nextWithChips(sb);
+  post(game.players[sb],game.sb);post(game.players[bb],game.bb);
+  game.currentBet=Math.max(...game.players.map(p=>p.bet));
+  game.minRaise=game.bb;game.phase='preflop';game.turn=nextCanAct(bb);
+  game.message='Yeni el başladı';progress();
+}
+function roundComplete(){
+  const able=game.players.filter(p=>!p.folded&&!p.allin);
+  return able.length===0 || able.every(p=>p.acted&&p.bet===game.currentBet);
+}
+function progress(){
+  if(livePlayers().length===1){awardByFold(livePlayers()[0]);return}
+  if(roundComplete()){nextStreet();return}
+  if(game.turn<0||game.players[game.turn].folded||game.players[game.turn].allin)
+    game.turn=nextCanAct(game.turn);
+  publish();
+  scheduleBot();
+}
+function nextStreet(){
+  game.players.forEach(p=>{p.bet=0;p.acted=false});
+  game.currentBet=0;
+  if(game.phase==='preflop'){game.board.push(game.deck.pop(),game.deck.pop(),game.deck.pop());game.phase='flop'}
+  else if(game.phase==='flop'){game.board.push(game.deck.pop());game.phase='turn'}
+  else if(game.phase==='turn'){game.board.push(game.deck.pop());game.phase='river'}
+  else {showdown();return}
+  game.message=game.phase==='flop'?'Flop':game.phase==='turn'?'Turn':'River';
+  const able=game.players.filter(p=>!p.folded&&!p.allin);
+  if(able.length<=1){nextStreet();return}
+  game.turn=nextCanAct(game.dealer);
+  publish();scheduleBot();
+}
+function action(id,type,total=0){
+  if(!host||game.phase==='lobby'||game.phase==='handend'||game.turn<0)return;
+  const p=game.players[game.turn];
+  if(!p||p.id!==id||p.folded||p.allin)return;
+  if(type==='fold'){p.folded=true;p.acted=true;game.message=p.name+' fold'}
+  else if(type==='checkcall'){
+    const due=Math.max(0,game.currentBet-p.bet);
+    if(due>0){post(p,due);game.message=p.name+' call'}else game.message=p.name+' check';
+    p.acted=true;
+  }else if(type==='raise'||type==='allin'){
+    const target=type==='allin'?p.bet+p.chips:Number(total);
+    if(type==='raise'&&(!Number.isFinite(target)||target<=game.currentBet||target>p.bet+p.chips)){
+      game.message='Raise miktarı geçersiz';publish();return;
+    }
+    const old=game.currentBet;
+    post(p,Math.max(0,target-p.bet));
+    p.acted=true;
+    if(p.bet>old){
+      const increase=p.bet-old;
+      if(increase>=game.minRaise)game.minRaise=increase;
+      game.currentBet=p.bet;
+      game.players.forEach(q=>{if(q!==p&&!q.folded&&!q.allin)q.acted=false});
+    }
+    game.message=p.name+(type==='allin'?' all-in':' raise');
+  }
+  game.turn=nextCanAct(game.turn);
+  progress();
+}
+function scheduleBot(){
+  if(!host||game.phase==='handend'||game.turn<0)return;
+  const p=game.players[game.turn];
+  if(!p||!p.isBot)return;
+  setTimeout(()=>{
+    if(game.phase==='handend'||game.turn<0||game.players[game.turn]?.id!==p.id)return;
+    const due=game.currentBet-p.bet;
+    if(due===0) action(p.id,Math.random()<.14?'raise':'checkcall',game.currentBet+game.minRaise);
+    else if(due<=p.chips&&Math.random()<.72) action(p.id,'checkcall');
+    else if(due<p.chips&&Math.random()<.18) action(p.id,'raise',Math.min(p.bet+p.chips,game.currentBet+game.minRaise));
+    else action(p.id,'fold');
+  },700+Math.random()*700);
+}
+
+/* 5-card poker ranking; choose the best five from seven cards. */
+function score5(cs){
+  const rs=cs.map(c=>c.r+2).sort((a,b)=>b-a), counts={};
+  rs.forEach(r=>counts[r]=(counts[r]||0)+1);
+  const groups=Object.entries(counts).map(([r,n])=>[+n,+r]).sort((a,b)=>b[0]-a[0]||b[1]-a[1]);
+  const flush=cs.every(c=>c.s===cs[0].s);
+  const unique=[...new Set(rs)].sort((a,b)=>b-a);
+  let straight=0;
+  for(let i=0;i<=unique.length-5;i++)if(unique[i]-unique[i+4]===4){straight=unique[i];break}
+  if(unique.includes(14)&&unique.includes(2)&&unique.includes(3)&&unique.includes(4)&&unique.includes(5))straight=5;
+  if(flush&&straight)return [8,straight];
+  if(groups[0][0]===4)return [7,groups[0][1],groups[1][1]];
+  if(groups[0][0]===3&&groups[1][0]===2)return [6,groups[0][1],groups[1][1]];
+  if(flush)return [5,...rs];
+  if(straight)return [4,straight];
+  if(groups[0][0]===3)return [3,groups[0][1],...groups.slice(1).map(g=>g[1])];
+  if(groups[0][0]===2&&groups[1][0]===2)return [2,Math.max(groups[0][1],groups[1][1]),Math.min(groups[0][1],groups[1][1]),groups[2][1]];
+  if(groups[0][0]===2)return [1,groups[0][1],...groups.slice(1).map(g=>g[1])];
+  return [0,...rs];
+}
+function compare(a,b){for(let i=0;i<Math.max(a.length,b.length);i++){const d=(a[i]||0)-(b[i]||0);if(d)return d}return 0}
+function bestHand(cs){
+  let best=null;
+  for(let a=0;a<cs.length-4;a++)for(let b=a+1;b<cs.length-3;b++)
+  for(let c=b+1;c<cs.length-2;c++)for(let d=c+1;d<cs.length-1;d++)
+  for(let e=d+1;e<cs.length;e++){
+    const s=score5([cs[a],cs[b],cs[c],cs[d],cs[e]]);
+    if(!best||compare(s,best)>0)best=s;
+  }
+  return best;
+}
+function distribute(){
+  const levels=[...new Set(game.players.map(p=>p.put).filter(n=>n>0))].sort((a,b)=>a-b);
+  let prev=0,summary=[];
+  for(const level of levels){
+    const contributors=game.players.filter(p=>p.put>=level);
+    const amount=(level-prev)*contributors.length;
+    const eligible=contributors.filter(p=>!p.folded);
+    if(eligible.length){
+      let winners=eligible;
+      if(eligible.length>1){
+        let top=null;
+        winners=eligible.filter(p=>{
+          const s=bestHand(p.hand.concat(game.board));
+          const cmp=top?compare(s,top):1;
+          if(cmp>0)top=s;
+          return true;
+        });
+        const ranked=eligible.map(p=>({p,s:bestHand(p.hand.concat(game.board))}));
+        top=ranked.reduce((x,y)=>compare(y.s,x)>0?y:x).s;
+        winners=ranked.filter(x=>compare(x.s,top)===0).map(x=>x.p);
+      }
+      const share=Math.floor(amount/winners.length);
+      winners.forEach((p,i)=>p.chips+=share+(i===0?amount%winners.length:0));
+      summary.push(winners.map(p=>p.name).join(' / ')+' wins '+amount);
+    }
+    prev=level;
+  }
+  game.lastResult=summary.join(' · ')||'Kazanan belirlenemedi';
+}
+function awardByFold(p){
+  p.chips+=game.pot;game.lastResult=p.name+' wins '+game.pot;
+  finishHand();
+}
+function showdown(){distribute();finishHand()}
+function finishHand(){
+  game.pot=0;game.players.forEach(p=>{p.bet=0;p.put=0});
+  game.phase='handend';game.turn=-1;game.message=game.lastResult;
+  publish();
+}
+
+function publicState(viewer){
+  const s=JSON.parse(JSON.stringify(game));
+  delete s.deck;
+  s.players.forEach(p=>{
+    if(p.id!==viewer&&game.phase!=='handend')p.hand=[];
+  });
+  return s;
+}
+function publish(){
+  if(!host)return;
+  render(publicState(myId));
+  connections.forEach((conn,id)=>{try{conn.send({type:'state',state:publicState(id)})}catch(e){}});
+}
+function render(s){
+  if(!s)return;
+  $('lobby').classList.add('hidden');$('table').classList.remove('hidden');
+  $('room').textContent=roomCode;
+  $('myStack').textContent=(s.players.find(p=>p.id===myId)?.chips??0)+' chips';
+  $('status').textContent=`${s.phase} · ${s.players.length}/6 oyuncu · Blind ${s.sb}/${s.bb}`;
+  $('pot').textContent=`Pot: ${s.pot} · Senin chipin: ${s.players.find(p=>p.id===myId)?.chips??0}`;
+  $('board').innerHTML=s.board.map(card).join('');
+  $('message').textContent=s.message+(s.lastResult&&s.phase==='handend'?' — '+s.lastResult:'');
+  $('seats').innerHTML='';
+  s.players.forEach((p,i)=>{
+    const div=document.createElement('div');
+    div.className='seat'+(i===s.turn?' turn':'');
+    const visible=p.hand.length===2;
+    div.innerHTML=`<b>${escapeHtml(p.name)}${p.isBot?' 🤖':''}</b>${i===s.dealer?' · D':''}
+      <div>${p.chips} chips ${p.bet?' · bet '+p.bet:''}${p.folded?' · fold':''}${p.allin?' · all-in':''}</div>
+      <div class="cards">${visible?p.hand.map(card).join(''):(s.phase!=='lobby'&&!p.folded?'<div class="card back"></div><div class="card back"></div>':'')}</div>`;
+    $('seats').appendChild(div);
+  });
+  const mine=s.players.find(p=>p.id===myId), isTurn=mine&&s.turn>=0&&s.players[s.turn]?.id===myId&&s.phase!=='handend';
+  ['fold','checkCall','raise','allin'].forEach(id=>$(id).disabled=!isTurn);
+  $('checkCall').textContent=mine&&s.currentBet>mine.bet?'Call':'Check';
+  $('start').classList.toggle('hidden',!host);
+  $('start').textContent=s.phase==='handend'?'Sonraki eli başlat':'Oyunu başlat';
+}
+function sendAction(type,total){
+  if(host)action(myId,type,total);
+  else if(hostConn)hostConn.send({type:'action',action:type,total});
+}
+
+$('create').onclick=()=>{
+  if(!window.Peer)return alert('PeerJS yüklenemedi. İnternet bağlantınızı kontrol edin.');
+  const name=$('name').value.trim()||'Oyuncu';
+  const chips=Math.max(100,Number($('chips').value)||1000);
+  const bots=Math.min(5,Math.max(1,Number($('botCount').value)||1));
+  roomCode=Math.random().toString(36).slice(2,8).toUpperCase();
+  myId='th-'+roomCode.toLowerCase();host=true;game=newGame(chips,bots);
+  addPlayer(myId,name);
+  for(let i=1;i<=bots;i++)addPlayer('bot-'+i,'Bot '+i,true);
+  peer=new Peer(myId);
+  peer.on('open',()=>{render(publicState(myId));publish()});
+  peer.on('connection',conn=>{
+    conn.on('data',msg=>{
+      if(msg.type==='hello'){
+        if(game.phase!=='lobby'&&game.phase!=='handend'){conn.send({type:'error',text:'El sürerken katılım kapalı'});return}
+        if(game.players.length>=6){conn.send({type:'error',text:'Oda dolu'});return}
+        const id=conn.peer;
+        if(!addPlayer(id,String(msg.name||'Oyuncu').slice(0,15))){conn.send({type:'error',text:'Oda dolu'});return}
+        connections.set(id,conn);
+        conn.send({type:'assigned',id});
+        publish();
+      }else if(msg.type==='action'&&connections.get(conn.peer)===conn){
+        action(conn.peer,msg.action,msg.total);
+      }
+    });
+    conn.on('close',()=>{connections.delete(conn.peer);const p=game.players.find(x=>x.id===conn.peer);if(p&&game.phase==='lobby')p.name+=' (ayrıldı)';publish()});
+  });
+  peer.on('error',e=>alert('Oda bağlantı hatası: '+e.type));
+};
+$('join').onclick=()=>{
+  if(!window.Peer)return alert('PeerJS yüklenemedi.');
+  roomCode=$('code').value.trim().toUpperCase();
+  if(roomCode.length<4)return alert('Oda kodu geçersiz');
+  host=false;peer=new Peer();
+  peer.on('open',()=>{
+    hostConn=peer.connect('th-'+roomCode.toLowerCase(),{reliable:true});
+    hostConn.on('open',()=>hostConn.send({type:'hello',name:$('name').value.trim()||'Oyuncu'}));
+    hostConn.on('data',msg=>{
+      if(msg.type==='assigned')myId=msg.id;
+      else if(msg.type==='state')render(msg.state);
+      else if(msg.type==='error')alert(msg.text);
+    });
+    hostConn.on('error',()=>alert('Odaya bağlanılamadı. Kodu ve bağlantıyı kontrol edin.'));
+  });
+};
+$('start').onclick=()=>{if(host){if(game.phase==='lobby'||game.phase==='handend')beginHand()}};
+$('fold').onclick=()=>sendAction('fold');
+$('checkCall').onclick=()=>sendAction('checkcall');
+$('raise').onclick=()=>sendAction('raise',Number($('raiseAmount').value));
+$('allin').onclick=()=>sendAction('allin');
+$('copy').onclick=()=>navigator.clipboard?.writeText(roomCode).then(()=>alert('Oda kodu kopyalandı: '+roomCode));
+</script>
+</body>
+</html>
