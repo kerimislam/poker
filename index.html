@@ -126,8 +126,9 @@ function post(p,n){
 }
 function beginHand(){
   if(!host)return;
+  const dealerId=game.players[game.dealer]?.id;       // dağıtıcıyı kimliğiyle hatırla
   game.players=game.players.filter(p=>!p.gone);       // kopanları yeni elden önce çıkar
-  game.dealer=-1;                                     // indeksler değiştiği için dealer'ı sıfırla
+  game.dealer=game.players.findIndex(p=>p.id===dealerId); // indeks kayınca doğru oyuncuyu bul
   const eligible=game.players.filter(p=>p.chips>0);
   if(eligible.length<2){game.message='En az iki oyuncunun chipi olmalı';publish();return}
   game.players.forEach(p=>{p.hand=[];p.bet=0;p.put=0;p.folded=p.chips<=0;p.allin=false;p.acted=false});
