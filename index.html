@@ -153,6 +153,7 @@ function progress(){
 function nextStreet(){
   game.players.forEach(p=>{p.bet=0;p.acted=false});
   game.currentBet=0;
+  game.minRaise=game.bb;
   if(game.phase==='preflop'){game.board.push(game.deck.pop(),game.deck.pop(),game.deck.pop());game.phase='flop'}
   else if(game.phase==='flop'){game.board.push(game.deck.pop());game.phase='turn'}
   else if(game.phase==='turn'){game.board.push(game.deck.pop());game.phase='river'}
@@ -178,6 +179,9 @@ function action(id,type,total=0){
     const minTarget=game.currentBet+Math.max(game.minRaise,1);
     const isAllIn=target>=maxTarget;
     if(type==='raise'&&(!Number.isFinite(target)||target<=game.currentBet||target>maxTarget||(!isAllIn&&target<minTarget))){
+      if(p.isBot){
+        return action(p.id,'checkcall');   // bot geçersiz raise yaptıysa güvenli hamleye geç
+      }
       game.message='Raise miktarı geçersiz. Minimum: '+minTarget;
       publish();
       return;
