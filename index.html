@@ -174,8 +174,13 @@ function action(id,type,total=0){
     p.acted=true;
   }else if(type==='raise'||type==='allin'){
     const target=type==='allin'?p.bet+p.chips:Number(total);
-    if(type==='raise'&&(!Number.isFinite(target)||target<=game.currentBet||target>p.bet+p.chips)){
-      game.message='Raise miktarı geçersiz';publish();return;
+    const maxTarget=p.bet+p.chips;
+    const minTarget=game.currentBet+Math.max(game.minRaise,1);
+    const isAllIn=target>=maxTarget;
+    if(type==='raise'&&(!Number.isFinite(target)||target<=game.currentBet||target>maxTarget||(!isAllIn&&target<minTarget))){
+      game.message='Raise miktarı geçersiz. Minimum: '+minTarget;
+      publish();
+      return;
     }
     const old=game.currentBet;
     post(p,Math.max(0,target-p.bet));
@@ -195,12 +200,20 @@ function scheduleBot(){
   if(!host||game.phase==='handend'||game.turn<0)return;
   const p=game.players[game.turn];
   if(!p||!p.isBot)return;
+  const token=(game.botToken=(game.botToken||0)+1);
   setTimeout(()=>{
+    if(game.botToken!==token)return;               // eski zamanlayıcı, atla
     if(game.phase==='handend'||game.turn<0||game.players[game.turn]?.id!==p.id)return;
     const due=game.currentBet-p.bet;
-    if(due===0) action(p.id,Math.random()<.14?'raise':'checkcall',game.currentBet+game.minRaise);
+    const maxTotal=p.bet+p.chips;
+    const raiseTo=Math.min(maxTotal,game.currentBet+game.minRaise);
+    const canRaise=raiseTo>game.currentBet;
+    if(due===0){
+      if(canRaise&&Math.random()<.14) action(p.id,'raise',raiseTo);
+      else action(p.id,'checkcall');
+    }
     else if(due<=p.chips&&Math.random()<.72) action(p.id,'checkcall');
-    else if(due<p.chips&&Math.random()<.18) action(p.id,'raise',Math.min(p.bet+p.chips,game.currentBet+game.minRaise));
+    else if(canRaise&&due<p.chips&&Math.random()<.18) action(p.id,'raise',raiseTo);
     else action(p.id,'fold');
   },700+Math.random()*700);
 }
