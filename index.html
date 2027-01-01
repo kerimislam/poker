@@ -238,28 +238,21 @@ function bestHand(cs){
 }
 function distribute(){
   const levels=[...new Set(game.players.map(p=>p.put).filter(n=>n>0))].sort((a,b)=>a-b);
-  let prev=0,summary=[];
+  let prev=0;
+  const summary=[];
   for(const level of levels){
     const contributors=game.players.filter(p=>p.put>=level);
     const amount=(level-prev)*contributors.length;
     const eligible=contributors.filter(p=>!p.folded);
     if(eligible.length){
-      let winners=eligible;
-      if(eligible.length>1){
-        let top=null;
-        winners=eligible.filter(p=>{
-          const s=bestHand(p.hand.concat(game.board));
-          const cmp=top?compare(s,top):1;
-          if(cmp>0)top=s;
-          return true;
-        });
-        const ranked=eligible.map(p=>({p,s:bestHand(p.hand.concat(game.board))}));
-        top=ranked.reduce((x,y)=>compare(y.s,x)>0?y:x).s;
-        winners=ranked.filter(x=>compare(x.s,top)===0).map(x=>x.p);
-      }
+      const scored=eligible.map(p=>({p, s:bestHand(p.hand.concat(game.board))}));
+      let top=scored[0].s;
+      scored.forEach(x=>{ if(compare(x.s,top)>0) top=x.s; });
+      const winners=scored.filter(x=>compare(x.s,top)===0).map(x=>x.p);
       const share=Math.floor(amount/winners.length);
-      winners.forEach((p,i)=>p.chips+=share+(i===0?amount%winners.length:0));
-      summary.push(winners.map(p=>p.name).join(' / ')+' wins '+amount);
+      const rem=amount%winners.length;
+      winners.forEach((p,i)=>{ p.chips+=share+(i<rem?1:0); });
+      summary.push(winners.map(p=>p.name).join(' / ')+' kazandı: '+amount);
     }
     prev=level;
   }
@@ -297,7 +290,7 @@ function render(s){
   $('status').textContent=`${s.phase} · ${s.players.length}/6 oyuncu · Blind ${s.sb}/${s.bb}`;
   $('pot').textContent=`Pot: ${s.pot} · Senin chipin: ${s.players.find(p=>p.id===myId)?.chips??0}`;
   $('board').innerHTML=s.board.map(card).join('');
-  $('message').textContent=s.message+(s.lastResult&&s.phase==='handend'?' — '+s.lastResult:'');
+  $('message').textContent=s.phase==='handend'&&s.lastResult?s.lastResult:s.message;
   $('seats').innerHTML='';
   s.players.forEach((p,i)=>{
     const div=document.createElement('div');
