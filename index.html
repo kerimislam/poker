@@ -126,6 +126,8 @@ function post(p,n){
 }
 function beginHand(){
   if(!host)return;
+  game.players=game.players.filter(p=>!p.gone);       // kopanları yeni elden önce çıkar
+  game.dealer=-1;                                     // indeksler değiştiği için dealer'ı sıfırla
   const eligible=game.players.filter(p=>p.chips>0);
   if(eligible.length<2){game.message='En az iki oyuncunun chipi olmalı';publish();return}
   game.players.forEach(p=>{p.hand=[];p.bet=0;p.put=0;p.folded=p.chips<=0;p.allin=false;p.acted=false});
@@ -201,13 +203,19 @@ function action(id,type,total=0){
   progress();
 }
 function scheduleBot(){
-  if(!host||game.phase==='handend'||game.turn<0)return;
+  if(!host||game.phase==='handend'||game.phase==='lobby'||game.turn<0)return;
   const p=game.players[game.turn];
-  if(!p||!p.isBot)return;
+  if(!p)return;
+  if(!p.isBot&&!p.gone)return;                        // bağlı insan oyuncuyu bekle
   const token=(game.botToken=(game.botToken||0)+1);
+  const delay=p.isBot?700+Math.random()*700:30000;
   setTimeout(()=>{
-    if(game.botToken!==token)return;               // eski zamanlayıcı, atla
+    if(game.botToken!==token)return;
     if(game.phase==='handend'||game.turn<0||game.players[game.turn]?.id!==p.id)return;
+    if(!p.isBot){                                     // kopmuş insan: otomatik hamle
+      action(p.id,game.currentBet>p.bet?'fold':'checkcall');
+      return;
+    }
     const due=game.currentBet-p.bet;
     const maxTotal=p.bet+p.chips;
     const raiseTo=Math.min(maxTotal,game.currentBet+game.minRaise);
@@ -219,7 +227,7 @@ function scheduleBot(){
     else if(due<=p.chips&&Math.random()<.72) action(p.id,'checkcall');
     else if(canRaise&&due<p.chips&&Math.random()<.18) action(p.id,'raise',raiseTo);
     else action(p.id,'fold');
-  },700+Math.random()*700);
+  },delay);
 }
 
 /* 5-card poker ranking; choose the best five from seven cards. */
@@ -313,7 +321,7 @@ function render(s){
     const div=document.createElement('div');
     div.className='seat'+(i===s.turn?' turn':'');
     const visible=p.hand.length===2;
-    div.innerHTML=`<b>${escapeHtml(p.name)}${p.isBot?' 🤖':''}</b>${i===s.dealer?' · D':''}
+    div.innerHTML=`<b>${escapeHtml(p.name)}${p.isBot?' 🤖':''}${p.gone?' (ayrıldı)':''}</b>${i===s.dealer?' · D':''}
       <div>${p.chips} chips ${p.bet?' · bet '+p.bet:''}${p.folded?' · fold':''}${p.allin?' · all-in':''}</div>
       <div class="cards">${visible?p.hand.map(card).join(''):(s.phase!=='lobby'&&!p.folded?'<div class="card back"></div><div class="card back"></div>':'')}</div>`;
     $('seats').appendChild(div);
@@ -354,7 +362,15 @@ $('create').onclick=()=>{
         action(conn.peer,msg.action,msg.total);
       }
     });
-    conn.on('close',()=>{connections.delete(conn.peer);const p=game.players.find(x=>x.id===conn.peer);if(p&&game.phase==='lobby')p.name+=' (ayrıldı)';publish()});
+  conn.on('close',()=>{
+    connections.delete(conn.peer);
+    const i=game.players.findIndex(x=>x.id===conn.peer);
+    if(i<0)return;
+    if(game.phase==='lobby')game.players.splice(i,1);   // lobide listeden çıkar
+    else game.players[i].gone=true;                     // elde işaretle, adı değiştirme
+    publish();
+    scheduleBot();                                      // sıra bu oyuncudaysa zamanlayıcıyı başlat
+});
   });
   peer.on('error',e=>alert('Oda bağlantı hatası: '+e.type));
 };
